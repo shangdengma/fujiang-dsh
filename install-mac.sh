@@ -363,6 +363,10 @@ const overlayBlock =
 let patch = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, "utf8") : "";
 const original = patch;
 
+// DSH 默认写的是「空数组占位」这么一行：[]（第 0 列）
+// 若不清掉它，后面再追加 "- id:" 列表项就成了两个根节点，YAML 直接解析失败（就是那个 seq-item-ind 报错）
+patch = patch.replace(/^\[\][ \t]*\r?\n?/gm, "");
+
 // 已有 system-prompt 条目：只关宿主身份开关，不动你自己写的 persona
 function forceIdentityOff(text) {
   const lines = text.split("\n");
@@ -451,7 +455,23 @@ NODE
 repair_profile_yaml() { # repair_profile_yaml <pdir> <name_show>
   local pdir="$1" name_show="$2" yml="$1/cordis.patch.yml" newest="" rc=0
   [ -f "$yml" ] || { ok "[$name_show] 没有 cordis.patch.yml，跳过修复"; return 0; }
-  newest="$(ls -t "$yml".bak-fujiang-* 2>/dev/null | head -1)"
+
+  # ① 最常见元凶：文件里有一行顶层 [] 空数组占位，后面又被追加了列表项 → 两个根节点
+  if grep -q '^\[\][[:space:]]*$' "$yml" 2>/dev/null; then
+    cp "$yml" "$yml.repair-$(date +%Y%m%d-%H%M%S).bak" 2>/dev/null || true
+    sed -i '' '/^\[\][[:space:]]*$/d' "$yml"
+    ok "[$name_show] 已移除多余的顶层 [] 空数组占位（插件挂载块保留）"
+    if [ -n "$YAML_MODULE" ]; then
+      yaml_check "$yml" array; rc=$?
+      if [ "$rc" = "0" ]; then
+        ok "[$name_show] YAML 校验通过，DSH 可以启动了"
+        return 0
+      fi
+      warn "[$name_show] 去掉 [] 后仍解析失败：$(yaml_msg)"
+    fi
+  fi
+
+  newest="$(ls -t "$yml".bak-fujiang-* 2>/dev/null | grep -v repair | head -1)"
   if [ -n "$newest" ]; then
     cp "$newest" "$yml"
     ok "[$name_show] 已从备份恢复：$(basename "$newest")"
@@ -499,6 +519,11 @@ printf '%s\n' "$PROFILES" | while IFS= read -r pdir; do
   note "    备份：$(basename "$bak_pkg")$([ -f "$bak_yml" ] && printf ' / %s' "$(basename "$bak_yml")")"
 
   # ② cordis.patch.yml —— 写完必须能解析，解析失败立刻回滚（这就是不让 DSH 崩的保险）
+  # 先干掉 DSH 默认的顶层空数组占位 []，否则追加列表项后就是两个根节点（seq-item-ind 报错）
+  if [ -f "$yml" ] && grep -q '^\[\][[:space:]]*$' "$yml" 2>/dev/null; then
+    sed -i '' '/^\[\][[:space:]]*$/d' "$yml"
+    ok "[$name_show] 已移除顶层的 [] 空数组占位（DSH 默认占位符，不清掉会让 YAML 出现两个根节点）"
+  fi
   yaml_skip=""
   if [ -f "$yml" ]; then
     if [ -n "$YAML_MODULE" ]; then

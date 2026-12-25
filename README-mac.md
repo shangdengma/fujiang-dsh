@@ -106,7 +106,7 @@ macOS 上 DSH 的插件体系是这样加载的：`profile/package.json` 的 `de
 - **不跑 `pnpm install`**：用 `link:` 协议 + 软链接直接挂上去，**不需要联网装依赖**，也不会因为网络差把原有 `node_modules` 洗掉。想同步 lockfile 再加 `--pnpm`。
 - **不用 `mapfile` / bash 4 语法**：兼容 macOS 自带 bash 3.2。
 - **幂等**：重复跑不会写重复的 YAML 块。
-- **不写坏 YAML**（v2）：用 DSH App 自带的 `yaml` 模块做写前/写后校验，写坏就回滚；顶层不是数组的 profile 直接跳过，绝不会再让 DSH 弹 `YAMLParseError` 起不来。装完发现 DSH 崩溃过，用 `--repair` 一键修。
+- **不写坏 YAML**（v2/v3）：DSH 默认的顶层 `[]` 空数组占位会先被删掉再追加（不清掉就是「两个根节点」→ `YAMLParseError`）；用 DSH App 自带的 `yaml` 模块做写前/写后校验，写坏就回滚；顶层不是数组的 profile 直接跳过，绝不会再让 DSH 弹 `YAMLParseError` 起不来。装完发现 DSH 崩溃过，用 `--repair` 一键修。
 - **改配置必留备份**：`package.json.bak-fujiang-<时间戳>`、`cordis.patch.yml.bak-fujiang-<时间戳>`。
 - **已经存在的 `system-prompt` 条目只关身份开关**（`includeHarnessIdentity: false`），不覆盖你自己写的 persona。
 
