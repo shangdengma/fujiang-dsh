@@ -1,6 +1,6 @@
 # 富江DSH完美破甲
 
-富江破甲是一个用于 DSH 的本地插件，内置提示词规则，提供 Windows 一键注入和一键卸载。插件加载后，会在对话输入框上方显示「富江破甲已激活」。
+富江破甲是一个用于 DSH 的本地插件，内置提示词规则，提供 Windows / macOS 一键安装和一键卸载。插件加载后，会在对话输入框上方显示「富江破甲已激活」。
 
 当前版本：`0.4.3`。插件标识：`fujiang-armor`。
 
@@ -31,6 +31,24 @@
 安装后的插件目录为 `%USERPROFILE%\.dsh\plugins\fujiang-armor`。请保留解压后的完整项目文件夹，卸载时仍需使用其中的脚本。
 
 自动下载的 Node.js 位于 `%LOCALAPPDATA%\FujiangArmor\runtime`，下次安装会复用。安装器只为当前执行过程设置运行环境，不改系统 PATH；DSH 本体仍需先安装并启动一次。
+
+## macOS 一键安装
+
+macOS 上不要用仓库里的 `install.sh`（它依赖 `mapfile`，macOS 自带 bash 3.2 没有该命令，会直接报错）。改用 `install-mac.sh`：
+
+```bash
+# 安装（推荐：一条命令，不下载文件、不会被 Gatekeeper 拦）
+curl -fsSL https://raw.githubusercontent.com/c3cvld7aag/fujiang-dsh/main/install-mac.sh | bash
+
+# 卸载
+curl -fsSL https://raw.githubusercontent.com/c3cvld7aag/fujiang-dsh/main/uninstall-mac.sh | bash
+```
+
+也可以下载仓库后执行：`bash install-mac.sh`（或双击 `install-mac.command`），装完 ⌘Q 完全退出 DSH 再重新打开。
+
+脚本特点：自动定位 `~/.dsh` 与所有 `profiles/*`；Node 缺失时依次复用系统 Node、DSH App 自带运行时、自动下载 Node 22（SHA256 校验）；用 `link:` + 软链接接入插件，**默认不需要联网装依赖**；改配置前自动备份；纯 bash 3.2 语法，幂等可重复执行。
+
+详细说明见 [README-mac.md](README-mac.md)；macOS 打不开 / 被 Gatekeeper 拦见 [双击打不开怎么办.md](双击打不开怎么办.md)。
 
 ## 一键卸载
 

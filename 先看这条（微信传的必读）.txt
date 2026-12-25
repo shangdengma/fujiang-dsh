@@ -1,0 +1,40 @@
+==========================================================
+ 不管从哪下载的（微信 / 网盘 / 浏览器 / file.io），
+ 双击 .command 都会被 macOS 拦住
+ 提示：Apple 无法验证 "install-mac.command" …（只有 完成 / 移到废纸篓）
+==========================================================
+
+原因：所有「从网上下来的文件」都会被系统打上隔离标记
+      com.apple.quarantine（微信写 WeChat、Safari 写 Safari、
+      Chrome/file.io 一样打标）。macOS 的 Gatekeeper 只放行
+      已签名并公证的程序，脚本没签名 → 一律拦「双击」。
+      这不是脚本坏了，也不是中毒，更不是权限问题。
+
+【最快的装法】打开「终端」（启动台搜 Terminal），复制下面这一行，回车：
+
+   xattr -cr ~/Downloads/fujiang-mac-kit && bash ~/Downloads/fujiang-mac-kit/install-mac.sh
+
+   路径和你的解压位置不一样就改一下；想省事就把
+   文件夹直接拖进终端窗口，路径会自动补上。
+
+【装完】
+   看到「富江破甲 v0.4.3 安装完成 ✔」 → 按 ⌘Q 完全退出 DeepSeek Harness → 重新打开
+   输入框上方出现绿色状态条「富江破甲已激活」 → 聊天里发激活词「富江」
+
+【卸载】同样一行：
+
+   bash ~/Downloads/fujiang-mac-kit/uninstall-mac.sh
+
+【彻底不弹窗的办法（推荐长期用）】
+   不要发文件，发一行命令让对方在终端里自己拉。
+   curl 下载的内容不会被系统打隔离标记，所以一个弹窗都没有：
+
+   curl -fsSL https://raw.githubusercontent.com/c3cvld7aag/fujiang-dsh/main/install-mac.sh | bash
+
+   curl 下载的文件不带隔离标记，Gatekeeper 一个弹窗都不会有。
+
+【其它可选做法】
+   · 右键 install-mac.command → 打开 → 再点「打开」（部分系统版本可用）
+   · 系统设置 → 隐私与安全性 → 页面下方找被拦记录 → 点「仍要打开」
+
+详细排错见：双击打不开怎么办.md
