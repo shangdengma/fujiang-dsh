@@ -53,6 +53,36 @@ for d in "$DSH_HOME_DIR"/profiles/*/; do
 done
 PROFILES="$(printf '%s' "$PROFILES" | sed '/^$/d')"
 
+# --- YAML 校验（清理完必须还能被 DSH 解析，否则 DSK 起不来）---
+YTMP="$(mktemp -d "${TMPDIR:-/tmp}/fujiang-un.XXXXXX")"
+trap 'rm -rf "$YTMP"' EXIT
+YAML_MODULE=""
+for p in "/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules" \
+         "$HOME/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules" \
+         "$HOME"/.dsh/profiles/*/node_modules; do
+  if [ -d "$p/yaml" ] || [ -d "$p/js-yaml" ]; then YAML_MODULE="$p"; break; fi
+done
+cat > "$YTMP/yamlcheck.js" <<'JS'
+const fs = require("fs");
+let P = null;
+try { P = { lib: require("yaml"), kind: "yaml" }; } catch (e) {}
+if (!P) { try { P = { lib: require("js-yaml"), kind: "js-yaml" }; } catch (e) {} }
+if (!P) process.exit(9);
+try {
+  const t = fs.readFileSync(process.argv[2], "utf8");
+  P.kind === "yaml" ? P.lib.parse(t) : P.lib.load(t);
+  process.exit(0);
+} catch (e) {
+  console.log(String(e && e.message ? e.message : e).split("\n")[0]);
+  process.exit(1);
+}
+JS
+yaml_ok_file() { # 0 通过 / 1 失败 / 9 无解析器
+  [ -n "$YAML_MODULE" ] || return 9
+  NODE_PATH="$YAML_MODULE" "$NODE_BIN" "$YTMP/yamlcheck.js" "$1" 2>&1
+  return $?
+}
+
 step "1/3 清理 profile 配置"
 if [ -z "$PROFILES" ]; then
   warn "没有找到任何 profile，跳过配置清理"
@@ -187,6 +217,20 @@ text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 with open(patch_path, "w", encoding="utf-8") as f:
     f.write(text + "\n" if text else "")
 PY
+    fi
+
+    # YAML 校验：清理后仍要能被 DSH 解析，否则回滚到安装前的备份
+    if [ -f "$yml" ] && [ -n "$YAML_MODULE" ]; then
+      if out="$(yaml_ok_file "$yml" 2>&1)"; then :
+      else
+        newest="$(ls -t "$yml".bak-fujiang-2* 2>/dev/null | grep -v uninstall | head -1)"
+        if [ -n "$newest" ]; then
+          cp "$newest" "$yml"
+          ok "[$name_show] 清理后 YAML 校验失败（${out}）→ 已恢复安装前备份 $(basename "$newest")"
+        else
+          warn "[$name_show] 清理后 YAML 校验失败（${out}）且没有可用备份，请手动检查 $yml"
+        fi
+      fi
     fi
 
     if [ -e "$pdir/node_modules/$PLUGIN_NAME" ] || [ -L "$pdir/node_modules/$PLUGIN_NAME" ]; then

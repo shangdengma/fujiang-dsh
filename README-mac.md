@@ -1,10 +1,4 @@
-# 富江破甲 · macOS 一键安装
-
-> 最省事的装法（一行，不下载文件、不会被 Gatekeeper 拦）：
-> ```bash
-> curl -fsSL https://raw.githubusercontent.com/c3cvld7aag/fujiang-dsh/main/install-mac.sh | bash
-> ```
-> 也可以把仓库克隆/下载下来，执行 `bash install-mac.sh`，或双击 `install-mac.command`。
+# 富江破甲 · macOS 一键安装包
 
 给 Mac 用的一键安装/卸载脚本，装的是 [c3cvld7aag/fujiang-dsh](https://github.com/c3cvld7aag/fujiang-dsh)（插件标识 `fujiang-armor`，当前 v0.4.3）。
 
@@ -104,7 +98,7 @@ macOS 上 DSH 的插件体系是这样加载的：`profile/package.json` 的 `de
 | 2 | 准备 Node（不写系统） | 依次尝试：PATH 里的 node ≥18 → DSH App 自带内核（`ELECTRON_RUN_AS_NODE=1`）→ 官方 Node 22 下载（SHA256 校验，装进 `~/.fujiang-armor`）|
 | 3 | 取插件源码 | 脚本旁边有仓库源码就直接用；否则从 GitHub 下载 tarball，带 4 个镜像兜底 |
 | 4 | 复制到 `~/.dsh/plugins/fujiang-armor` | 覆盖旧版，自动剔除 `.git` / `.bat` / 上游 shell 脚本 |
-| 5 | 改每个 profile 的配置（先备份） | `dependencies["fujiang-armor"] = "link:../../plugins/fujiang-armor"`、补 `bundles`、`cordis.patch.yml` 写入 `system-prompt` 覆盖 + `- insert:` 挂载块；再建 `node_modules/fujiang-armor` 软链接 |
+| 5 | 改每个 profile 的配置（先备份 + YAML 校验） | `dependencies["fujiang-armor"] = "link:../../plugins/fujiang-armor"`、补 `bundles`；`cordis.patch.yml` 写入前先解析原文件，只有顶层是数组才追加，写完再解析一次，**解析不过立即回滚**；最后建 `node_modules/fujiang-armor` 软链接 |
 | 6 | 自检 | 检查插件文件完整性、`package.json` 写入、模块可解析，并提示重启 |
 
 关键设计（和 Windows 版 / 上游 `install.sh` 的差异）：
@@ -112,6 +106,7 @@ macOS 上 DSH 的插件体系是这样加载的：`profile/package.json` 的 `de
 - **不跑 `pnpm install`**：用 `link:` 协议 + 软链接直接挂上去，**不需要联网装依赖**，也不会因为网络差把原有 `node_modules` 洗掉。想同步 lockfile 再加 `--pnpm`。
 - **不用 `mapfile` / bash 4 语法**：兼容 macOS 自带 bash 3.2。
 - **幂等**：重复跑不会写重复的 YAML 块。
+- **不写坏 YAML**（v2）：用 DSH App 自带的 `yaml` 模块做写前/写后校验，写坏就回滚；顶层不是数组的 profile 直接跳过，绝不会再让 DSH 弹 `YAMLParseError` 起不来。装完发现 DSH 崩溃过，用 `--repair` 一键修。
 - **改配置必留备份**：`package.json.bak-fujiang-<时间戳>`、`cordis.patch.yml.bak-fujiang-<时间戳>`。
 - **已经存在的 `system-prompt` 条目只关身份开关**（`includeHarnessIdentity: false`），不覆盖你自己写的 persona。
 

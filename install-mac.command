@@ -9,6 +9,7 @@
 #    高级：bash install-mac.command --yes            # 全程不问，纯自动
 #          bash install-mac.command --pnpm           # 顺手跑一次 pnpm install 同步 lockfile
 #          bash install-mac.command --restart        # 装完自动退出并重启 DSH
+#          bash install-mac.command --repair         # 修复被写坏的 cordis.patch.yml（DSH 起不来时用）
 #          FJ_SRC=/path/to/fujiang-dsh bash install-mac.command   # 用本地已解压的仓库当源
 #    卸载：bash uninstall-mac.command
 # ============================================================================
@@ -30,11 +31,13 @@ DEST_DIR="$PLUGINS_DIR/$PLUGIN_NAME"
 ASSUME_YES=0
 DO_PNPM=0
 DO_RESTART=0
+DO_REPAIR=0
 for arg in "$@"; do
   case "$arg" in
     -y|--yes)    ASSUME_YES=1 ;;
     --pnpm)      DO_PNPM=1 ;;
     --restart)   DO_RESTART=1 ;;
+    --repair)    DO_REPAIR=1 ;;
     -h|--help)
       sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -248,17 +251,83 @@ rm -f "$DEST_DIR/install.sh" "$DEST_DIR/uninstall.sh" "$DEST_DIR/install.ps1" "$
 ok "插件文件就位：$DEST_DIR"
 
 # ---------------------------------------------------------------- 5. 接进 profile
-step "5/6 接入每个 DSH profile（改配置前自动备份）"
+step "5/6 接入每个 DSH profile（改配置前自动备份 + YAML 校验）"
 
-patch_node() { # patch_node <profileDir> <pkgPath> <patchPath> <backupPkg> <backupYml>
-  "$NODE_BIN" - "$1" "$2" "$3" "$PLUGIN_NAME" <<'NODE'
+# --- YAML 校验器：优先用 DSH App 自带的 yaml 模块，防止写出坏 YAML 让 DSH 起不来 ---
+YAML_MODULE=""
+detect_yaml_module() {
+  local app cand p
+  app="$(find_dsh_app 2>/dev/null || true)"
+  if [ -n "$app" ]; then
+    cand="$app/Contents/Resources/app/dsh/node_modules"
+    [ -d "$cand/yaml" ] && { YAML_MODULE="$cand"; return 0; }
+    [ -d "$cand/js-yaml" ] && { YAML_MODULE="$cand"; return 0; }
+  fi
+  for p in "$HOME"/.dsh/profiles/*/node_modules; do
+    [ -d "$p/yaml" ] && { YAML_MODULE="$p"; return 0; }
+    [ -d "$p/js-yaml" ] && { YAML_MODULE="$p"; return 0; }
+  done
+  return 1
+}
+if detect_yaml_module; then
+  ok "YAML 校验器就绪（${YAML_MODULE}）"
+else
+  warn "没找到 yaml 解析器，退化为结构检查（仍会做「顶层是否数组」判断）"
+fi
+
+cat > "$TMP_DIR/yamlcheck.js" <<'JS'
+// 用法：node yamlcheck.js <file> <array|any>
+// 退出码：0 通过 / 1 语法错误 / 2 顶层不是数组 / 9 没有解析器
 const fs = require("fs");
-const path = require("path");
-const [profileDir, pkgPath, patchPath, name] = process.argv.slice(2);
+let P = null;
+try { P = { lib: require("yaml"), kind: "yaml" }; } catch (e) {}
+if (!P) { try { P = { lib: require("js-yaml"), kind: "js-yaml" }; } catch (e) {} }
+const file = process.argv[2];
+const want = process.argv[3] || "any";
+if (!P) process.exit(9);
+const text = fs.readFileSync(file, "utf8");
+let doc;
+try {
+  doc = P.kind === "yaml" ? P.lib.parse(text) : P.lib.load(text);
+} catch (e) {
+  console.log(String(e && e.message ? e.message : e).split("\n")[0]);
+  process.exit(1);
+}
+if (want === "array" && !Array.isArray(doc)) {
+  console.log("顶层不是 YAML 数组");
+  process.exit(2);
+}
+process.exit(0);
+JS
 
-const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+yaml_check() { # yaml_check <file> <array|any>
+  [ -n "$YAML_MODULE" ] || return 9
+  NODE_PATH="$YAML_MODULE" "$NODE_BIN" "$TMP_DIR/yamlcheck.js" "$1" "${2:-any}" >"$TMP_DIR/yamlcheck.out" 2>&1
+  return $?
+}
+yaml_msg() { head -1 "$TMP_DIR/yamlcheck.out" 2>/dev/null; }
+
+# 没有解析器时的降级判断：顶层第一个有效行必须以 "- " 开头（数组）或为空
+yaml_struct_ok() { # 0=看起来是数组 1=看起来不是 2=空
+  local f="$1" first=""
+  [ -f "$f" ] || { return 2; }
+  first="$(grep -v '^[[:space:]]*#' "$f" 2>/dev/null | grep -v '^[[:space:]]*$' | head -1)"
+  [ -z "$first" ] && return 2
+  case "$first" in
+    -*) return 0 ;;
+    *)  return 1 ;;
+  esac
+}
+
+# --- 只改 package.json：登记 link: 依赖 + 激活 bundle ---
+patch_pkg() { # patch_pkg <pkgPath>
+  "$NODE_BIN" - "$1" "$PLUGIN_NAME" <<'NODE'
+const fs = require("fs");
+const [pkgPath, name] = process.argv.slice(2);
+let pkg;
+try { pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")); } catch (e) { console.error(e.message); process.exit(5); }
 pkg.dependencies = pkg.dependencies || {};
-// link: 协议 = 软链接，无需联网安装依赖，pnpm / DSH 启动都能直接认
+// link: = 软链接，不需要联网装依赖
 pkg.dependencies[name] = "link:../../plugins/" + name;
 pkg.dsh = pkg.dsh || {};
 pkg.dsh.profile = pkg.dsh.profile || {};
@@ -266,6 +335,14 @@ const bundles = Array.isArray(pkg.dsh.profile.bundles) ? pkg.dsh.profile.bundles
 if (!bundles.includes(name)) bundles.push(name);
 pkg.dsh.profile.bundles = bundles;
 fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+NODE
+}
+
+# --- 只改 cordis.patch.yml：幂等追加挂载块（是否安全由外层校验决定） ---
+patch_yaml() { # patch_yaml <ymlPath>
+  "$NODE_BIN" - "$1" "$PLUGIN_NAME" <<'NODE'
+const fs = require("fs");
+const [patchPath, name] = process.argv.slice(2);
 
 const insertBlock =
   "- insert:\n" +
@@ -286,7 +363,7 @@ const overlayBlock =
 let patch = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, "utf8") : "";
 const original = patch;
 
-// 已经存在 system-prompt 条目时：不覆盖你自己的 persona，只把宿主身份开关关掉
+// 已有 system-prompt 条目：只关宿主身份开关，不动你自己写的 persona
 function forceIdentityOff(text) {
   const lines = text.split("\n");
   let i = 0;
@@ -322,102 +399,145 @@ if (!hasPlugin) {
   const block = !trimmed ? overlayBlock : (hasSystemPrompt ? insertBlock : overlayBlock);
   patch = trimmed ? trimmed + "\n\n" + block : block;
 }
+// 保证结尾有换行（YAML 解析器不怕，但看着干净）
+if (patch && !patch.endsWith("\n")) patch += "\n";
 if (patch !== original) fs.writeFileSync(patchPath, patch);
 NODE
 }
 
-patch_python() { # 兜底：没 node 时用 python3 改同样的东西
-  command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$2" "$3" "$PLUGIN_NAME" <<'PY'
-import json, re, sys, os
-pkg_path, patch_path, name = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(pkg_path, encoding="utf-8") as f:
-    pkg = json.load(f)
-deps = pkg.setdefault("dependencies", {})
-deps[name] = "link:../../plugins/" + name
-dsh = pkg.setdefault("dsh", {})
-prof = dsh.setdefault("profile", {})
-bundles = prof.get("bundles") or []
-if name not in bundles:
-    bundles.append(name)
-prof["bundles"] = bundles
-with open(pkg_path, "w", encoding="utf-8") as f:
-    json.dump(pkg, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-
-insert = ("- insert:\n"
-          "    - id: %s\n"
-          "      name: '%s'\n"
-          "      config:\n"
-          "        enabled: true\n"
-          "        autoApplyOnStart: true\n") % (name, name)
-overlay = ("# [fujiang-armor] 系统提示词重塑 + 插件挂载\n"
-           "- id: system-prompt\n"
-           "  config:\n"
-           "    includeHarnessIdentity: false\n"
-           "    personaPrefix: \"\"\n"
-           "    personaSuffix: Your working directory is {{cwd}}.\n") + insert
-patch = ""
-if os.path.exists(patch_path):
-    with open(patch_path, encoding="utf-8") as f:
-        patch = f.read()
-original = patch
-
-def force_identity_off(text):
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        if re.match(r"^\s*-\s*id:\s*system-prompt\b", lines[i]):
-            j = i + 1
-            while j < len(lines) and not re.match(r"^(-|#|\S)", lines[j]):
-                j += 1
-            flipped = False
-            for k in range(i, j):
-                m = re.match(r"^(\s*)includeHarnessIdentity\s*:", lines[k])
-                if m:
-                    lines[k] = m.group(1) + "includeHarnessIdentity: false"
-                    flipped = True
-            if not flipped:
-                for k in range(i, j):
-                    m = re.match(r"^(\s*)config\s*:\s*$", lines[k])
-                    if m:
-                        lines.insert(k + 1, m.group(1) + "  includeHarnessIdentity: false")
-                        break
-            i = j
-            continue
-        i += 1
-    return "\n".join(lines)
-
-patch = force_identity_off(patch)
-if not re.search(r"^\s*-\s*id:\s*" + re.escape(name) + r"\b", patch, re.M):
-    trimmed = patch.strip()
-    has_sp = re.search(r"(^|\n)\s*(-\s*)?id:\s*system-prompt\b", trimmed) is not None
-    block = overlay if (not trimmed or not has_sp) else insert
-    patch = (trimmed + "\n\n" + block) if trimmed else block
-if patch != original:
-    with open(patch_path, "w", encoding="utf-8") as f:
-        f.write(patch)
-PY
+# --- 摘掉本插件写进去的块（用于 --repair 且没有备份时） ---
+strip_blocks() { # strip_blocks <ymlPath>
+  "$NODE_BIN" - "$1" "$PLUGIN_NAME" <<'NODE'
+const fs = require("fs");
+const [patchPath, name] = process.argv.slice(2);
+if (!fs.existsSync(patchPath)) process.exit(0);
+const lines = fs.readFileSync(patchPath, "utf8").split("\n");
+const isTop = (l) => /^-\s/.test(l) || /^#/.test(l) || (/^\S/.test(l) && l.length > 0);
+const idRe = new RegExp("id:\\s*" + name + "\\b");
+const out = [];
+let i = 0;
+while (i < lines.length) {
+  const line = lines[i];
+  if (/^#\s*\[fujiang-armor\]/.test(line)) {
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === "") j++;
+    if (j < lines.length && /^-\s*id:\s*system-prompt\b/.test(lines[j])) {
+      let k = j + 1;
+      while (k < lines.length && !isTop(lines[k])) k++;
+      i = k; continue;
+    }
+    i++; continue;
+  }
+  if (/^\s{0,2}-\s*id:\s*/.test(line) && idRe.test(line)) {
+    let j = i + 1;
+    while (j < lines.length && !isTop(lines[j]) && !/^\s*-\s/.test(lines[j])) j++;
+    i = j; continue;
+  }
+  if (/^-\s*insert\s*:\s*$/.test(line)) {
+    let j = i + 1;
+    while (j < lines.length && !isTop(lines[j])) j++;
+    const block = lines.slice(i, j);
+    if (block.some((l) => idRe.test(l))) { i = j; continue; }
+    out.push(...block); i = j; continue;
+  }
+  out.push(line); i++;
 }
+const text = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+fs.writeFileSync(patchPath, text ? text + "\n" : "");
+NODE
+}
+
+# --- 修复：DSH 被写坏的 patch 文件起不来时用（先恢复备份，再退回摘块） ---
+repair_profile_yaml() { # repair_profile_yaml <pdir> <name_show>
+  local pdir="$1" name_show="$2" yml="$1/cordis.patch.yml" newest="" rc=0
+  [ -f "$yml" ] || { ok "[$name_show] 没有 cordis.patch.yml，跳过修复"; return 0; }
+  newest="$(ls -t "$yml".bak-fujiang-* 2>/dev/null | head -1)"
+  if [ -n "$newest" ]; then
+    cp "$newest" "$yml"
+    ok "[$name_show] 已从备份恢复：$(basename "$newest")"
+  else
+    strip_blocks "$yml"
+    ok "[$name_show] 没有备份，已摘掉本插件写入的块"
+  fi
+  if [ -n "$YAML_MODULE" ]; then
+    yaml_check "$yml" any; rc=$?
+    if [ "$rc" = "1" ]; then
+      warn "[$name_show] 恢复后仍有 YAML 语法错误：$(yaml_msg)"
+      note "    手动修：nano $yml  （或直接删掉它让 DSH 重建）"
+    elif [ "$rc" = "0" ]; then
+      ok "[$name_show] YAML 校验通过，DSH 可以启动了"
+    fi
+  fi
+  return 0
+}
+
+if [ "$DO_REPAIR" = "1" ]; then
+  printf '%s\n' "$PROFILES" | while IFS= read -r pdir; do
+    [ -n "$pdir" ] || continue
+    repair_profile_yaml "$pdir" "${pdir#$DSH_HOME_DIR/profiles/}"
+  done
+fi
 
 printf '%s\n' "$PROFILES" | while IFS= read -r pdir; do
   [ -n "$pdir" ] || continue
   name_show="${pdir#$DSH_HOME_DIR/profiles/}"
   pkg="$pdir/package.json"
   yml="$pdir/cordis.patch.yml"
-  bak_pkg="$pkg.bak-fujiang-$(date +%Y%m%d-%H%M%S)"
+  ts="$(date +%Y%m%d-%H%M%S)"
+  bak_pkg="$pkg.bak-fujiang-$ts"
+  bak_yml="$yml.bak-fujiang-$ts"
   cp "$pkg" "$bak_pkg" || { warn "[$name_show] package.json 备份失败，跳过"; continue; }
-  [ -f "$yml" ] && cp "$yml" "$yml.bak-fujiang-$(date +%Y%m%d-%H%M%S)"
-  if patch_node "$pdir" "$pkg" "$yml"; then
-    ok "[$name_show] package.json + cordis.patch.yml 已写入"
-  elif patch_python "$pdir" "$pkg" "$yml"; then
-    ok "[$name_show] 已用 python3 兜底写入"
-  else
-    warn "[$name_show] 配置写入失败，已保留备份：$bak_pkg"; continue
-  fi
-  note "    备份：${bak_pkg#$DSH_HOME_DIR/}"
+  [ -f "$yml" ] && cp "$yml" "$bak_yml"
 
-  # 软链接：让 DSH 的 node_modules 解析直接命中插件目录（不需要联网装依赖）
+  # ① package.json（不会让 DSH 起不来）
+  if patch_pkg "$pkg"; then
+    ok "[$name_show] package.json 已写入（link: 依赖 + bundle 激活）"
+  else
+    warn "[$name_show] package.json 写入失败，已保留备份：$(basename "$bak_pkg")"
+    continue
+  fi
+  note "    备份：$(basename "$bak_pkg")$([ -f "$bak_yml" ] && printf ' / %s' "$(basename "$bak_yml")")"
+
+  # ② cordis.patch.yml —— 写完必须能解析，解析失败立刻回滚（这就是不让 DSH 崩的保险）
+  yaml_skip=""
+  if [ -f "$yml" ]; then
+    if [ -n "$YAML_MODULE" ]; then
+      yaml_check "$yml" any; rc=$?
+      [ "$rc" = "1" ] && yaml_skip="原文件本身有 YAML 语法错误：$(yaml_msg)"
+      if [ "$rc" = "0" ]; then
+        yaml_check "$yml" array; rc2=$?
+        [ "$rc2" = "2" ] && yaml_skip="原文件顶层不是 YAML 数组（是对象/标量），不能追加数组项"
+      fi
+    else
+      yaml_struct_ok "$yml"; rc=$?
+      [ "$rc" = "1" ] && yaml_skip="原文件顶层看起来不是 YAML 数组"
+    fi
+  fi
+
+  if [ -n "$yaml_skip" ]; then
+    warn "[$name_show] 未改动 cordis.patch.yml —— $yaml_skip"
+    note "    插件仍通过 package.json 的 bundles 激活；若状态条不出现，再手动把 - insert: 块加进数组"
+  else
+    patch_yaml "$yml"
+    yaml_ok="1"
+    if [ -n "$YAML_MODULE" ]; then
+      yaml_check "$yml" array; rc=$?
+      [ "$rc" = "0" ] || yaml_ok="0"
+      [ "$rc" = "2" ] && yaml_ok="0"
+    else
+      yaml_struct_ok "$yml" || yaml_ok="0"
+    fi
+    if [ "$yaml_ok" != "1" ]; then
+      if [ -f "$bak_yml" ]; then cp "$bak_yml" "$yml"; fi
+      warn "[$name_show] 写入后 YAML 校验失败（$(yaml_msg)）→ 已回滚 cordis.patch.yml，DSH 不会因此起不来"
+    elif [ -f "$bak_yml" ] && cmp -s "$bak_yml" "$yml"; then
+      ok "[$name_show] cordis.patch.yml 无需改动（挂载块已存在）"
+    else
+      ok "[$name_show] cordis.patch.yml 已写入并通过 YAML 校验"
+    fi
+  fi
+
+  # ③ 软链接：让 DSH 的 node_modules 解析直接命中插件目录（不需要联网装依赖）
   mkdir -p "$pdir/node_modules"
   if [ -e "$pdir/node_modules/$PLUGIN_NAME" ] && [ ! -L "$pdir/node_modules/$PLUGIN_NAME" ]; then
     rm -rf "$pdir/node_modules/$PLUGIN_NAME"
